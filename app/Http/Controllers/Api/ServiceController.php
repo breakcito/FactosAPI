@@ -69,7 +69,8 @@ class ServiceController extends Controller
         if (!in_array($source, ['sunat', 'sbs'], true)) {
             $source = 'sunat';
         }
-        $date = (string) ($request->query('date') ?: now()->toDateString());
+        $rawDate = $request->query('date');
+        $date = is_string($rawDate) && $rawDate !== '' ? $rawDate : null;
 
         try {
             $data = $this->apisPeruService->getExchangeRate($source, $date);

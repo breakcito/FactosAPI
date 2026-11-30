@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\SystemSetting;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -95,31 +96,81 @@ class ApisPeruService
     }
 
     /**
+     * Consulta la respuesta cruda del tipo de cambio en ApisPeru.
+     *
+     * @return array<string, mixed>
+     */
+    public function fetchExchangeRateRaw(
+        string $source = 'sunat',
+        ?string $date = null,
+        ?string $token = null,
+        ?string $baseUrl = null
+    ): array {
+        $endpoint = (strtolower($source) === 'sbs') ? 'sbs' : 'sunat';
+        $resolvedToken = $token ?: $this->tcToken;
+        $resolvedBaseUrl = rtrim($baseUrl ?: $this->tcBaseUrl, '/');
+        $today = now()->toDateString();
+
+        $normalizedDate = ($date !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) ? $date : null;
+
+        if ($normalizedDate === null || $normalizedDate >= $today) {
+            $response = Http::withToken($resolvedToken)
+                ->timeout(10)
+                ->get("{$resolvedBaseUrl}/{$endpoint}");
+
+            if (! $response->successful()) {
+                throw new RuntimeException("Error al consultar tipo de cambio ({$response->status()}): {$response->body()}");
+            }
+
+            $json = $response->json();
+
+            return is_array($json) ? $json : [];
+        }
+
+        $targetDate = Carbon::parse($normalizedDate);
+        $lastStatus = 404;
+        $lastBody = '';
+
+        for ($offset = 0; $offset <= 7; $offset++) {
+            $candidate = $targetDate->copy()->subDays($offset)->toDateString();
+            $response = Http::withToken($resolvedToken)
+                ->timeout(10)
+                ->get("{$resolvedBaseUrl}/{$endpoint}", ['date' => $candidate]);
+
+            if ($response->successful()) {
+                $json = $response->json();
+
+                return is_array($json) ? $json : [];
+            }
+
+            $lastStatus = $response->status();
+            $lastBody = $response->body();
+
+            if ($lastStatus !== 404) {
+                break;
+            }
+        }
+
+        throw new RuntimeException("Error al consultar tipo de cambio ({$lastStatus}): {$lastBody}");
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function getExchangeRate(?string $source = 'sunat', ?string $date = null): array
     {
         $src = strtolower($source ?: 'sunat');
-        $dt = $date ?: now()->toDateString();
+        $today = now()->toDateString();
+        $dt = ($date !== null && $date !== '') ? $date : $today;
         $cacheKey = "service:tc:{$src}:{$dt}";
+        $ttl = ($dt >= $today) ? now()->addHour() : now()->addHours(6);
 
-        return Cache::remember($cacheKey, now()->addHours(6), function () use ($src, $dt) {
-            $endpoint = ($src === 'sbs') ? 'sbs' : 'sunat';
-            $url = "{$this->tcBaseUrl}/{$endpoint}?date={$dt}";
-
-            $response = Http::withToken($this->tcToken)
-                ->timeout(10)
-                ->get($url);
-
-            if (!$response->successful()) {
-                throw new RuntimeException("Error al consultar tipo de cambio ({$response->status()}): {$response->body()}");
-            }
-
-            $json = $response->json();
+        return Cache::remember($cacheKey, $ttl, function () use ($src, $dt, $date) {
+            $json = $this->fetchExchangeRateRaw($src, $date);
             $rates = $json['rates']['USD'] ?? null;
 
-            $compra = $rates ? (float) ($rates['buy'] ?? 0) : (float) ($json['compra'] ?? $json['buy'] ?? 0);
-            $venta = $rates ? (float) ($rates['sell'] ?? 0) : (float) ($json['venta'] ?? $json['sell'] ?? 0);
+            $compra = is_array($rates) ? (float) ($rates['buy'] ?? 0) : (float) ($json['compra'] ?? $json['buy'] ?? 0);
+            $venta = is_array($rates) ? (float) ($rates['sell'] ?? 0) : (float) ($json['venta'] ?? $json['sell'] ?? 0);
 
             return [
                 'date' => $json['date'] ?? $dt,

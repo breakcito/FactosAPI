@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\SystemSetting;
+use App\Services\ApisPeruService;
 use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -203,17 +204,15 @@ class SystemSettingController extends Controller
                 if (!in_array($source, ['sunat', 'sbs'], true)) {
                     $source = 'sunat';
                 }
-                $date = (string) ($request->input('query') ?: now()->toDateString());
+                $rawDate = $request->input('query');
+                $date = is_string($rawDate) && $rawDate !== '' ? $rawDate : null;
 
-                $res = Http::withToken($token)->timeout(10)->get("{$baseUrl}/{$source}?date={$date}");
-                if (!$res->successful()) {
-                    throw new Exception("Error ({$res->status()}): {$res->body()}");
-                }
+                $tcData = app(ApisPeruService::class)->fetchExchangeRateRaw($source, $date, $token, $baseUrl);
 
                 return response()->json([
                     'status' => 'success',
                     'message' => 'Consulta Tipo de Cambio ('.strtoupper($source).') exitosa',
-                    'data' => $res->json(),
+                    'data' => $tcData,
                 ]);
             }
 
