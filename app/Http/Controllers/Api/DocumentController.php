@@ -6,10 +6,12 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\VoidDocumentRequest;
 use App\Jobs\VoidDocumentJob;
 use App\Models\Document;
+use App\Services\BackgroundDispatcher;
 use App\Services\Greenter\PdfGeneratorService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
@@ -406,5 +408,32 @@ class DocumentController extends Controller
             'status' => 'error',
             'message' => 'Archivo CDR de anulación no encontrado.',
         ], 404);
+    }
+
+    public function resend(Request $request, string $identifier): JsonResponse
+    {
+        $document = $this->findDocument($identifier);
+        $user = $request->user();
+        abort_if(!$user->isSuperAdmin() && $document->company->user_id !== $user->id, 403, 'No tiene autorización para reenviar este comprobante.');
+
+        if (in_array($document->status, ['accepted', 'voided'], true)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'El comprobante ya fue aceptado o anulado ante SUNAT.',
+            ], 422);
+        }
+
+        $onlySend = !empty($document->xml_content) && in_array($document->status, ['signed', 'waiting_sunat'], true);
+        BackgroundDispatcher::dispatchDocument($document, $onlySend);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Reenvío del comprobante encolado hacia SUNAT.',
+            'data' => [
+                'id' => $document->id,
+                'document' => $document->getDocumentNumber(),
+                'status' => $document->status,
+            ],
+        ], 202);
     }
 }

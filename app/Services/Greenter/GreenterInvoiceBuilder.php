@@ -56,6 +56,9 @@ class GreenterInvoiceBuilder
             ->setNumDoc($document->client_doc_number)
             ->setRznSocial($document->client_name)
             ->setAddress($clientAddress);
+        if (!empty($document->client_email)) {
+            $greenterClient->setEmail($document->client_email);
+        }
 
         $issueDateTime = $this->createDateTime(
             $document->issue_date->format('Y-m-d'),
@@ -71,6 +74,46 @@ class GreenterInvoiceBuilder
         $icbper = (float) $document->total_icbper;
         $total = (float) $document->total;
 
+        // Pre-calcular suma de anticipos aplicados para UBL 2.1 (LineExtensionAmount, AllowanceCharge 04, TaxInclusiveAmount)
+        $anticipos = [];
+        $totalAnticipos = 0.0;
+        if (!empty($document->prepayments)) {
+            foreach ($document->prepayments as $ant) {
+                $antTotal = (float) $ant['total'];
+                $anticipos[] = (new Prepayment)
+                    ->setTipoDocRel($ant['type_code'] ?? '02')
+                    ->setNroDocRel($ant['number'])
+                    ->setTotal($antTotal);
+                $totalAnticipos += $antTotal;
+            }
+        } elseif ($document->appliedAdvances && $document->appliedAdvances->isNotEmpty()) {
+            foreach ($document->appliedAdvances as $adv) {
+                $antTotal = (float) $adv->amount;
+                $docRelType = ($adv->advance_type_code === '03') ? '03' : '02';
+                $anticipos[] = (new Prepayment)
+                    ->setTipoDocRel($docRelType)
+                    ->setNroDocRel("{$adv->advance_series}-{$adv->advance_correlative}")
+                    ->setTotal($antTotal);
+                $totalAnticipos += $antTotal;
+            }
+        }
+
+        // En UBL 2.1 con anticipos: valorVenta (LineExtensionAmount) es la suma bruta de líneas (antes de deducir anticipos),
+        // subTotal (TaxInclusiveAmount) es el total bruto antes de PrepaidAmount, y mtoImpVenta (PayableAmount) es el neto a pagar.
+        $grossLineValorVenta = 0.0;
+        foreach ($document->items as $it) {
+            $itIgvType = $it->igv_type ?: '10';
+            if (!in_array($itIgvType, ['11', '12', '13', '14', '15', '16', '21', '31', '32', '33', '34', '35', '36', '37'], true)) {
+                $grossLineValorVenta += (float) $it->quantity * (float) $it->unit_value;
+            }
+        }
+        $valorVentaUbl = $totalAnticipos > 0
+            ? ($grossLineValorVenta > 0 ? $grossLineValorVenta : ($taxable + $unaffected + $exonerated + $exportation + ($igv > 0 ? ($totalAnticipos / 1.18) : $totalAnticipos)))
+            : ($taxable + $unaffected + $exonerated + $exportation);
+        $subTotalUbl = $totalAnticipos > 0 ? ($total + $totalAnticipos) : $total;
+
+        $hasOtherOps = ($unaffected > 0 || $exonerated > 0 || $exportation > 0 || $free > 0);
+
         $invoice = (new Invoice)
             ->setUblVersion('2.1')
             ->setTipoOperacion($document->operation_type ?: '0101')
@@ -81,16 +124,20 @@ class GreenterInvoiceBuilder
             ->setTipoMoneda($document->currency)
             ->setCompany($greenterCompany)
             ->setClient($greenterClient)
-            ->setMtoOperGravadas($taxable)
-            ->setMtoOperInafectas($unaffected)
-            ->setMtoOperExoneradas($exonerated)
+            ->setMtoOperGravadas(($taxable > 0 || !$hasOtherOps) ? $taxable : null)
+            ->setMtoOperInafectas($unaffected > 0 ? $unaffected : null)
+            ->setMtoOperExoneradas($exonerated > 0 ? $exonerated : null)
             ->setMtoOperExportacion($exportation > 0 ? $exportation : null)
             ->setMtoOperGratuitas($free > 0 ? $free : null)
             ->setMtoIGV($igv)
             ->setTotalImpuestos($igv + $icbper)
-            ->setValorVenta($taxable + $unaffected + $exonerated + $exportation)
-            ->setSubTotal($total)
+            ->setValorVenta($valorVentaUbl)
+            ->setSubTotal($subTotalUbl)
             ->setMtoImpVenta($total);
+
+        if (!empty($document->observations)) {
+            $invoice->setObservacion($document->observations);
+        }
 
         // ICBPER at document level
         if ($icbper > 0) {
@@ -126,14 +173,26 @@ class GreenterInvoiceBuilder
                 $invoice->setFormaPago(new FormaPagoCredito($creditAmount));
                 $invoice->setCuotas($cuotas);
             } else {
+                if (!empty($document->detraction) && !empty($document->detraction['percent'])) {
+                    $detrPercent = (float) $document->detraction['percent'];
+                    $creditAmount = round($total * (1 - ($detrPercent / 100)), 2);
+                }
                 $invoice->setFormaPago(new FormaPagoCredito($creditAmount));
             }
         } else {
             $invoice->setFormaPago(new FormaPagoContado);
         }
 
-        // Retenciones y Descuentos globales
+        // Retenciones y Descuentos globales (incluyendo AllowanceCharge 04 obligatorio por anticipos gravados)
         $descuentos = [];
+        if ($totalAnticipos > 0) {
+            $anticipoBase = $igv > 0 ? ($totalAnticipos / 1.18) : $totalAnticipos;
+            $descuentos[] = (new Charge)
+                ->setCodTipo($igv > 0 ? '04' : '05')
+                ->setFactor(1.0)
+                ->setMontoBase($anticipoBase)
+                ->setMonto($anticipoBase);
+        }
         if (!empty($document->retention)) {
             $ret = $document->retention;
             $descuentos[] = (new Charge)
@@ -154,7 +213,7 @@ class GreenterInvoiceBuilder
             $invoice->setDescuentos($descuentos);
         }
 
-        // Detracciones (en SUNAT UBL 2.1 el monto siempre se informa en PEN)
+        // Detracciones (en SUNAT UBL 2.1 el monto siempre se informa en PEN redondeado a enteros)
         if (!empty($document->detraction)) {
             $detr = $document->detraction;
             $detraccion = (new Detraction)
@@ -162,34 +221,12 @@ class GreenterInvoiceBuilder
                 ->setCtaBanco($detr['bank_account'])
                 ->setCodBienDetraccion($detr['service_code'])
                 ->setPercent((float) $detr['percent'])
-                ->setMount((float) $detr['amount']);
+                ->setMount((float) round((float) $detr['amount'], 0));
             $invoice->setDetraccion($detraccion);
         }
 
-        // Anticipos
-        if (!empty($document->prepayments)) {
-            $anticipos = [];
-            $totalAnticipos = 0.0;
-            foreach ($document->prepayments as $ant) {
-                $anticipos[] = (new Prepayment)
-                    ->setTipoDocRel($ant['type_code'] ?? '02')
-                    ->setNroDocRel($ant['number'])
-                    ->setTotal((float) $ant['total']);
-                $totalAnticipos += (float) $ant['total'];
-            }
-            $invoice->setAnticipos($anticipos)
-                ->setTotalAnticipos($totalAnticipos);
-        } elseif ($document->appliedAdvances && $document->appliedAdvances->isNotEmpty()) {
-            $anticipos = [];
-            $totalAnticipos = 0.0;
-            foreach ($document->appliedAdvances as $adv) {
-                $docRelType = ($adv->advance_type_code === '03') ? '03' : '02';
-                $anticipos[] = (new Prepayment)
-                    ->setTipoDocRel($docRelType)
-                    ->setNroDocRel("{$adv->advance_series}-{$adv->advance_correlative}")
-                    ->setTotal((float) $adv->amount);
-                $totalAnticipos += (float) $adv->amount;
-            }
+        // Anticipos (pre-calculados arriba)
+        if (!empty($anticipos)) {
             $invoice->setAnticipos($anticipos)
                 ->setTotalAnticipos($totalAnticipos);
         }

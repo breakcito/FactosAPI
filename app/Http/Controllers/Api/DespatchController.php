@@ -8,6 +8,7 @@ use App\Jobs\ProcessDespatchJob;
 use App\Jobs\SendWebhookJob;
 use App\Models\Company;
 use App\Models\Despatch;
+use App\Services\BackgroundDispatcher;
 use App\Services\Greenter\PdfGeneratorService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -119,7 +120,7 @@ class DespatchController extends Controller
             'district' => $company->district,
             'email' => $company->email,
             'phone' => $company->phone,
-            'logo_url' => $company->logo_path,
+            'logo_url' => $validated['company_logo'] ?? $company->logo_path,
         ];
 
         $isReferentialWeight = (bool) ($validated['is_referential_weight'] ?? false);
@@ -202,14 +203,7 @@ class DespatchController extends Controller
         });
 
         // Dispatch background processing without blocking HTTP response
-        if (app()->runningUnitTests()) {
-            ProcessDespatchJob::dispatch($despatch)->onQueue('high');
-        } elseif (config('queue.default') === 'sync') {
-            $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(base_path('artisan')) . ' factos:process-despatch ' . escapeshellarg($despatch->id) . ' > /dev/null 2>&1 &';
-            exec($cmd);
-        } else {
-            ProcessDespatchJob::dispatch($despatch)->onQueue('high');
-        }
+        BackgroundDispatcher::dispatchDespatch($despatch);
 
         $baseUrl = rtrim(config('app.url', 'http://localhost'), '/');
 
@@ -442,5 +436,32 @@ class DespatchController extends Controller
             'Content-Type' => 'application/pdf',
             'Content-Disposition' => "inline; filename=\"{$filename}\"",
         ]);
+    }
+
+    public function resend(Request $request, string $identifier): JsonResponse
+    {
+        $despatch = $this->findDespatch($identifier);
+        $user = $request->user();
+        abort_if(!$user->isSuperAdmin() && $despatch->company->user_id !== $user->id, 403, 'No tiene autorización para reenviar esta guía.');
+
+        if (in_array($despatch->status, ['accepted', 'voided'], true)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'La guía ya fue aceptada o anulada ante SUNAT.',
+            ], 422);
+        }
+
+        $onlySend = !empty($despatch->xml_content) && in_array($despatch->status, ['signed', 'waiting_sunat'], true);
+        BackgroundDispatcher::dispatchDespatch($despatch, $onlySend);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Reenvío de la guía encolado hacia SUNAT.',
+            'data' => [
+                'id' => $despatch->id,
+                'document' => $despatch->getDocumentNumber(),
+                'status' => $despatch->status,
+            ],
+        ], 202);
     }
 }

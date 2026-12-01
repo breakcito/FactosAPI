@@ -8,6 +8,7 @@ use App\Jobs\ProcessDocumentJob;
 use App\Models\AppliedAdvance;
 use App\Models\Company;
 use App\Models\Document;
+use App\Services\BackgroundDispatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 
@@ -39,7 +40,7 @@ class InvoiceController extends Controller
             'district' => $company->district,
             'email' => $company->email,
             'phone' => $company->phone,
-            'logo_url' => $company->logo_path,
+            'logo_url' => $validated['company_logo'] ?? $company->logo_path,
         ];
 
         $isAdvance = (bool) ($validated['is_advance'] ?? false);
@@ -185,14 +186,7 @@ class InvoiceController extends Controller
         });
 
         // Dispatch background processing without blocking HTTP response
-        if (app()->runningUnitTests()) {
-            ProcessDocumentJob::dispatch($document)->onQueue('high');
-        } elseif (config('queue.default') === 'sync') {
-            $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(base_path('artisan')) . ' factos:process-document ' . escapeshellarg($document->id) . ' > /dev/null 2>&1 &';
-            exec($cmd);
-        } else {
-            ProcessDocumentJob::dispatch($document)->onQueue('high');
-        }
+        BackgroundDispatcher::dispatchDocument($document);
 
         $baseUrl = rtrim(config('app.url', 'http://localhost'), '/');
 

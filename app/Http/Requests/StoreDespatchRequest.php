@@ -106,6 +106,7 @@ class StoreDespatchRequest extends FormRequest
             'vehicle.secondary_plate' => ['nullable', 'string', 'max:20'],
             'vehicle.certificate' => ['nullable', 'string', 'max:100'],
             'vehicle_certificate' => ['nullable', 'string', 'max:100'],
+            'company_logo' => ['nullable', 'string'],
             'observations' => ['nullable', 'string'],
             'is_referential_weight' => ['nullable', 'boolean'],
 

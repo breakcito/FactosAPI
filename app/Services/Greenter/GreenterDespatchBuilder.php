@@ -79,9 +79,12 @@ class GreenterDespatchBuilder
             ->setFecEntregaBienes($deliveryDateObj)
             ->setPesoTotal((float) $despatch->total_weight)
             ->setUndPesoTotal($despatch->weight_unit)
-            ->setNumBultos($despatch->packages_count)
             ->setPartida(new Direction($despatch->origin_ubigeo, $this->sanitizeXmlText($despatch->origin_address)))
             ->setLlegada(new Direction($despatch->destination_ubigeo, $this->sanitizeXmlText($despatch->destination_address)));
+
+        if ($despatch->packages_count && (int) $despatch->packages_count > 0) {
+            $envio->setNumBultos((int) $despatch->packages_count);
+        }
 
         if ($desTraslado) {
             $envio->setDesTraslado($this->sanitizeXmlText($desTraslado));
@@ -107,6 +110,12 @@ class GreenterDespatchBuilder
             if ($despatch->vehicle_plate) {
                 $cleanPlate = preg_replace('/[^A-Z0-9]/', '', strtoupper($despatch->vehicle_plate));
                 $vehiculo = (new Vehicle)->setPlaca($cleanPlate ?: $despatch->vehicle_plate);
+                if ($despatch->vehicle_certificate) {
+                    $cleanTuce = trim(preg_replace('/[^A-Z0-9\-]/', '', strtoupper((string) $despatch->vehicle_certificate)));
+                    if ($cleanTuce !== '') {
+                        $vehiculo->setNroCirculacion($cleanTuce);
+                    }
+                }
                 if ($despatch->secondary_vehicle_plate) {
                     $cleanSecPlate = preg_replace('/[^A-Z0-9]/', '', strtoupper($despatch->secondary_vehicle_plate));
                     $vehiculo->setSecundarios([
@@ -151,15 +160,45 @@ class GreenterDespatchBuilder
             $greenterDespatch->setObservacion($this->sanitizeXmlText($despatch->observations));
         }
 
-        // Documentos Relacionados (Factura, Boleta, etc.)
+        // Documentos Relacionados (Factura, Boleta, etc.) — Catálogo 61 SUNAT GRE 2022
         if (!empty($despatch->related_documents)) {
+            $catalog61 = [
+                '01' => 'Factura',
+                '03' => 'Boleta de Venta',
+                '04' => 'Liquidación de Compra',
+                '09' => 'Guía de Remisión Remitente',
+                '12' => 'Ticket o cinta emitido por máquina registradora',
+                '31' => 'Guía de Remisión Transportista',
+                '48' => 'Comprobante de Operaciones - Ley N° 29972',
+                '49' => 'Constancia de Depósito - IVAP (Ley 28211)',
+                '50' => 'Declaración Aduanera de Mercancías',
+                '52' => 'Declaración Simplificada (DS)',
+                '65' => 'Autorización de Circulación para transportar MATPEL - Callao',
+                '66' => 'Autorización de Circulación para transporte de carga y mercancías en Lima Metropolitana',
+                '67' => 'Permiso de Operación Especial para el servicio de transporte de MATPEL - MTC',
+                '68' => 'Habilitación Sanitaria de Transporte Terrestre de Productos Pesqueros y Acuícolas',
+                '69' => 'Permiso / Autorización de operación de transporte de mercancías',
+                '71' => 'Resolución de Adjudicación de bienes - SUNAT',
+                '72' => 'Resolución de Comiso de bienes - SUNAT',
+                '73' => 'Guía de Transporte Forestal o de Fauna - SERFOR',
+                '74' => 'Guía de Tránsito - SUCAMEC',
+                '75' => 'Autorización para operar como empresa de Saneamiento Ambiental - MINSA',
+                '76' => 'Autorización para manejo y recojo de residuos sólidos peligrosos y no peligrosos',
+                '77' => 'Certificado fitosanitario la movilización de plantas, productos vegetales, y otros artículos reglamentados',
+                '78' => 'Registro Único de Usuarios y Transportistas de Alcohol Etílico',
+                '80' => 'Constancia de Depósito - Detracción',
+                '81' => 'Código de autorización emitida por el SCOP',
+                '82' => 'Declaración jurada de cierre de embarque',
+            ];
             $addDocs = [];
             foreach ($despatch->related_documents as $rel) {
                 $docNum = $rel['number'] ?? $rel['document_number'] ?? (($rel['series'] ?? '') . '-' . ($rel['correlative'] ?? ''));
                 $emisorRuc = $rel['supplier_ruc'] ?? $rel['company_number'] ?? $company->ruc;
-                $docType = $rel['type_code'] ?? $rel['document_type'] ?? '01';
+                $docType = (string) ($rel['type_code'] ?? $rel['document_type'] ?? '01');
+                $docTypeDesc = $rel['type_desc'] ?? ($catalog61[$docType] ?? 'Factura');
                 $addDocs[] = (new AdditionalDoc)
                     ->setTipo($docType)
+                    ->setTipoDesc($docTypeDesc)
                     ->setNro($docNum)
                     ->setEmisor($emisorRuc);
             }
@@ -186,7 +225,11 @@ class GreenterDespatchBuilder
         if ($text === null) {
             return '';
         }
-        return htmlspecialchars($text, ENT_XML1 | ENT_COMPAT, 'UTF-8');
+
+        // Twig ya escapa caracteres XML o usa CDATA; solo limpiar caracteres de control y cierre CDATA
+        $clean = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $text) ?? $text;
+
+        return trim(str_replace(']]>', ']] >', $clean));
     }
 
     private function createDateTime(string $date, string $time): DateTime

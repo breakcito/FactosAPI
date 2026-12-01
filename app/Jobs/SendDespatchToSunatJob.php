@@ -159,35 +159,57 @@ class SendDespatchToSunatJob implements ShouldQueue
                 }
             }
 
-            // Error de negocio devuelto por SUNAT (Rechazo tributario)
+            // Error devuelto por SUNAT GRE REST API: distinguir rechazo definitivo (2000-3999) vs fallo temporal
             $error = $result->getError();
-            $code = $error ? $error->getCode() : 'UNKNOWN';
-            $message = $error ? $error->getMessage() : 'Error desconocido de SUNAT.';
+            $code = trim((string) ($error?->getCode() ?? ''));
+            $message = $error?->getMessage() ?? 'Error desconocido de SUNAT.';
 
-            $this->despatch->update([
-                'status' => 'rejected',
-                'sunat_code' => $code,
-                'sunat_description' => $message,
-            ]);
+            if ($this->isDefinitiveRejection($code)) {
+                $this->despatch->update([
+                    'status' => 'rejected',
+                    'sunat_code' => $code ?: 'UNKNOWN',
+                    'sunat_description' => $message,
+                ]);
 
-            SendWebhookJob::dispatch($this->despatch, 'despatch.rejected')->onQueue('webhooks');
+                SendWebhookJob::dispatch($this->despatch, 'despatch.rejected')->onQueue('webhooks');
+            } else {
+                $this->handleRetry($message, $code ?: null);
+            }
 
         } catch (Throwable $e) {
             $this->handleRetry('Error de conexión con SUNAT: ' . $e->getMessage());
         }
     }
 
-    private function handleRetry(string $errorMessage): void
+    private function isDefinitiveRejection(string $code): bool
+    {
+        if (!ctype_digit($code)) {
+            return false;
+        }
+
+        $num = (int) $code;
+
+        return ($num >= 2000 && $num <= 3999) || $num === 1033;
+    }
+
+    private function handleRetry(string $errorMessage, ?string $errorCode = null): void
     {
         $retries = $this->despatch->retry_count + 1;
-        $nextRetryMinutes = min((int) (2 ** $retries), 60);
+        $delays = config('factos.retry_delays', [60, 300, 900, 3600, 14400]);
+        $attemptIndex = min($retries - 1, count($delays) - 1);
+        $secondsDelay = $delays[$attemptIndex];
 
-        $this->despatch->update([
+        $update = [
             'status' => 'waiting_sunat',
             'retry_count' => $retries,
-            'next_retry_at' => Carbon::now()->addMinutes($nextRetryMinutes),
+            'next_retry_at' => Carbon::now()->addSeconds($secondsDelay),
             'sunat_description' => $errorMessage,
-        ]);
+        ];
+        if ($errorCode !== null) {
+            $update['sunat_code'] = $errorCode;
+        }
+
+        $this->despatch->update($update);
 
         SendWebhookJob::dispatch($this->despatch, 'despatch.waiting')->onQueue('webhooks');
     }

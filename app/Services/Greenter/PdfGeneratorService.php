@@ -56,6 +56,11 @@ class PdfGeneratorService
         $district = $cData['district'] ?? $document->company?->district ?? '';
         $province = $cData['province'] ?? $document->company?->province ?? '';
         $department = $cData['department'] ?? $document->company?->department ?? '';
+        $logoDataUri = $this->resolveCompanyLogoDataUri($cData['logo_url'] ?? $document->company?->logo_path);
+        $companyLogoCellHtml = $logoDataUri
+            ? "<td style='width: 15%; vertical-align: middle; padding-right: 12px;'><img src='" . htmlspecialchars($logoDataUri, ENT_QUOTES, 'UTF-8') . "' style='max-height: 78px; max-width: 96px; width: auto; height: auto; display: block;'></td>"
+            : '';
+        $companyInfoWidth = $logoDataUri ? '51%' : '66%';
 
         $docTitle = match ($document->type_code) {
             '03' => 'BOLETA DE VENTA ELECTRÓNICA',
@@ -160,7 +165,7 @@ class PdfGeneratorService
         $detractionHtml = '';
         if ($document->detraction) {
             $det = $document->detraction;
-            $detAmount = number_format((float) ($det['amount'] ?? 0), 2);
+            $detAmount = number_format(round((float) ($det['amount'] ?? 0), 0), 2);
             $serviceCode = (string) ($det['service_code'] ?? $det['code'] ?? '034');
             $serviceDesc = $this->getDetractionServiceDescription($serviceCode);
             $serviceLabel = $serviceDesc ? "{$serviceCode} - {$serviceDesc}" : $serviceCode;
@@ -180,7 +185,7 @@ class PdfGeneratorService
             $detractionHtml = "
                 <div style='margin-top: 10px; background-color: #fffbeb; border: 1px solid #f59e0b; border-left: 4px solid #c98a1a; border-radius: 4px; padding: 7px 10px; font-size: 10px;'>
                     <strong style='color: #92400e;'>INFORMACIÓN DE LA DETRACCIÓN:</strong><br>
-                    <div style='font-weight: bold; color: #0e7490; margin: 2px 0 4px 0;'>{$detractionLegend}</div>
+                    <div style='font-weight: bold; color: #0e7490; margin: 2px 0 4px 0;'><strong>Leyenda:</strong> {$detractionLegend}</div>
                     <strong>Bien o Servicio:</strong> {$serviceLabel} | <strong>Medio de pago:</strong> {$medioPagoDesc}<br>
                     <strong>Nro. Cta. Banco de la Nación:</strong> " . ($det['bank_account'] ?? '-') . " | <strong>Porcentaje de detracción:</strong> " . ($det['percent'] ?? 10) . "% | <strong>Monto detracción:</strong> <strong style='color: #92400e;'>S/ {$detAmount}</strong>{$usdRefHtml}
                 </div>
@@ -230,12 +235,20 @@ class PdfGeneratorService
                     $cuenta = htmlspecialchars($b['numero_cuenta'] ?? $b['account_number'] ?? '');
                     $cci = htmlspecialchars($b['cci'] ?? '');
                     $moneda = htmlspecialchars($b['moneda'] ?? $b['currency'] ?? 'PEN');
-                    $bankRows .= "<tr><td style='padding: 2px 0;'><strong>{$banco}</strong> ({$moneda})</td><td style='padding: 2px 0;'>Cuenta: {$cuenta}</td><td style='padding: 2px 0;'>CCI: {$cci}</td></tr>";
+                    $logoHtml = $this->renderBankLogoHtml($b['logo'] ?? null);
+                    $bankRows .= "
+                        <tr>
+                            <td style='width: 76px; padding: 4px 10px 4px 0; vertical-align: middle;'>{$logoHtml}</td>
+                            <td style='width: 28%; padding: 4px 8px 4px 0; vertical-align: middle;'><strong>{$banco}</strong> ({$moneda})</td>
+                            <td style='width: 28%; padding: 4px 8px 4px 0; vertical-align: middle;'>Cuenta: {$cuenta}</td>
+                            <td style='padding: 4px 0; vertical-align: middle;'>CCI: {$cci}</td>
+                        </tr>
+                    ";
                 }
                 $banksHtml = "
                     <div style='margin-top: 8px;'>
                         <strong style='color: #0e7490; font-size: 10px;'>CUENTAS BANCARIAS:</strong>
-                        <table style='width: 100%; font-size: 9px; border-collapse: collapse; margin-top: 4px;'>
+                        <table style='width: 100%; font-size: 9px; border-collapse: collapse; margin-top: 4px; table-layout: fixed;'>
                             {$bankRows}
                         </table>
                     </div>
@@ -308,11 +321,11 @@ class PdfGeneratorService
             <title>{$docTitle} {$document->series}-{$correlativePadded}</title>
             <style>
                 body { font-family: Helvetica, Arial, sans-serif; font-size: 11px; color: #1e293b; margin: 15px; }
-                .header-table { width: 100%; margin-bottom: 10px; }
-                .company-info { width: 55%; vertical-align: top; }
-                .company-name { font-size: 15px; font-weight: bold; color: #0e9aa7; text-transform: uppercase; }
+                .header-table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+                .company-info { vertical-align: middle; padding-right: 10px; }
+                .company-name { font-size: 14px; font-weight: bold; color: #0e9aa7; text-transform: uppercase; }
                 .company-details { font-size: 10px; color: #475569; margin-top: 4px; line-height: 1.35; }
-                .ruc-box { width: 40%; border: 2px solid #0e9aa7; border-top: 4px solid #d49b27; border-radius: 6px; text-align: center; padding: 8px; vertical-align: middle; background-color: #f8fafc; }
+                .ruc-box { width: 34%; border: 2px solid #0e9aa7; border-top: 4px solid #d49b27; border-radius: 6px; text-align: center; padding: 10px 8px; vertical-align: middle; background-color: #f8fafc; }
                 .ruc-number { font-size: 14px; font-weight: bold; color: #0f172a; margin-bottom: 4px; }
                 .doc-type { font-size: 12px; font-weight: bold; color: #0e9aa7; margin-bottom: 4px; }
                 .doc-number { font-size: 14px; font-weight: bold; color: #c98a1a; }
@@ -339,7 +352,8 @@ class PdfGeneratorService
             {$testBanner}
             <table class='header-table'>
                 <tr>
-                    <td class='company-info'>
+                    {$companyLogoCellHtml}
+                    <td class='company-info' style='width: {$companyInfoWidth};'>
                         <div class='company-name'>{$businessName}</div>
                         " . ($trademarkName ? "<div style='font-size:11px; color:#c98a1a; font-weight: bold;'>{$trademarkName}</div>" : '') . "
                         <div class='company-details'>
@@ -406,16 +420,12 @@ class PdfGeneratorService
 
             {$advancesSection}
 
-            <div class='legend-box'>
-                SON: {$montoLetras}
-            </div>
-
             <table class='bottom-table'>
                 <tr>
-                    <td class='qr-section'>
-                        " . ($qrCodeDataUri ? "<img src='{$qrCodeDataUri}' style='width: 90px; height: 90px; margin-bottom: 4px;'><br>" : '') . "
-                        <strong>DigestValue (Hash):</strong><br>
-                        <code>" . ($document->hash ?: 'Generando firma digital...') . "</code>
+                    <td style='width: 50%; vertical-align: top; padding-right: 12px;'>
+                        <div class='legend-box' style='margin-bottom: 0;'>
+                            SON: {$montoLetras}
+                        </div>
                     </td>
                     <td class='totals-section'>
                         <table class='totals-table'>
@@ -474,9 +484,42 @@ class PdfGeneratorService
             {$detractionHtml}
             {$creditHtml}
             {$piePaginaHtml}
+
+            <table style='width: 100%; margin-top: 14px; border-top: 1px dashed #cbd5e1; padding-top: 10px;'>
+                <tr>
+                    <td style='width: 105px; vertical-align: middle;'>
+                        " . ($qrCodeDataUri ? "<img src='{$qrCodeDataUri}' style='width: 90px; height: 90px;'>" : '') . "
+                    </td>
+                    <td style='vertical-align: middle; font-size: 9px; color: #64748b; padding-left: 8px;'>
+                        <strong>Representación impresa del comprobante electrónico</strong><br>
+                        <strong>DigestValue (Hash):</strong> <code>" . ($document->hash ?: 'Generando firma digital...') . "</code>
+                    </td>
+                </tr>
+            </table>
         </body>
         </html>
         ";
+    }
+
+    private function renderBankLogoHtml(?string $logo): string
+    {
+        if (!$logo) {
+            return '';
+        }
+        $trimmed = trim($logo);
+        if ($trimmed === '') {
+            return '';
+        }
+        if (str_starts_with($trimmed, '<svg')) {
+            $src = 'data:image/svg+xml;base64,' . base64_encode($trimmed);
+        } elseif (str_starts_with($trimmed, 'data:image/') || str_starts_with($trimmed, 'http://') || str_starts_with($trimmed, 'https://')) {
+            $src = $trimmed;
+        } else {
+            return '';
+        }
+        $safeSrc = htmlspecialchars($src, ENT_QUOTES, 'UTF-8');
+
+        return "<img src='{$safeSrc}' style='max-width: 68px; max-height: 15px; width: auto; height: auto; display: block;'>";
     }
 
     private function formatDecimal(float $value, int $minDecimals = 2, int $maxDecimals = 6): string
@@ -859,6 +902,9 @@ class PdfGeneratorService
             return null;
         }
         $trimmed = trim($logoPath);
+        if (str_starts_with($trimmed, '<svg')) {
+            return 'data:image/svg+xml;base64,' . base64_encode($trimmed);
+        }
         if (str_starts_with($trimmed, 'data:image/') || str_starts_with($trimmed, 'http://') || str_starts_with($trimmed, 'https://')) {
             return $trimmed;
         }

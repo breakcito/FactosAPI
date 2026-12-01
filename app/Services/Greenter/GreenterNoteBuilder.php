@@ -51,6 +51,9 @@ class GreenterNoteBuilder
             ->setNumDoc($document->client_doc_number)
             ->setRznSocial($document->client_name)
             ->setAddress($clientAddress);
+        if (!empty($document->client_email)) {
+            $greenterClient->setEmail($document->client_email);
+        }
 
         $issueDateTime = $this->createDateTime(
             $document->issue_date->format('Y-m-d'),
@@ -72,6 +75,8 @@ class GreenterNoteBuilder
         $affectedCorrelative = (string) ($noteData['affected_correlative'] ?? '1');
         $affectedNumber = sprintf('%s-%s', $affectedSeries, $affectedCorrelative);
 
+        $hasOtherOps = ($unaffected > 0 || $exonerated > 0 || $exportation > 0 || $free > 0);
+
         $note = (new Note)
             ->setUblVersion('2.1')
             ->setTipoDoc($document->type_code) // 07: Nota Credito, 08: Nota Debito
@@ -85,9 +90,9 @@ class GreenterNoteBuilder
             ->setTipoMoneda($document->currency)
             ->setCompany($greenterCompany)
             ->setClient($greenterClient)
-            ->setMtoOperGravadas($taxable)
-            ->setMtoOperInafectas($unaffected)
-            ->setMtoOperExoneradas($exonerated)
+            ->setMtoOperGravadas(($taxable > 0 || !$hasOtherOps) ? $taxable : null)
+            ->setMtoOperInafectas($unaffected > 0 ? $unaffected : null)
+            ->setMtoOperExoneradas($exonerated > 0 ? $exonerated : null)
             ->setMtoOperExportacion($exportation > 0 ? $exportation : null)
             ->setMtoOperGratuitas($free > 0 ? $free : null)
             ->setMtoIGV($igv)
@@ -95,6 +100,10 @@ class GreenterNoteBuilder
             ->setValorVenta($taxable + $unaffected + $exonerated + $exportation)
             ->setSubTotal($total)
             ->setMtoImpVenta($total);
+
+        if ($document->purchase_order) {
+            $note->setCompra($document->purchase_order);
+        }
 
         if ($icbper > 0) {
             $note->setIcbper($icbper);

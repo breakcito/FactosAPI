@@ -25,6 +25,11 @@ class SendDocumentToSunatJob implements ShouldQueue
     public function handle(GreenterService $greenterService): void
     {
         $this->document->loadMissing(['company']);
+
+        if (in_array($this->document->status, ['accepted', 'voided'], true)) {
+            return;
+        }
+
         $disk = config('factos.storage_disk', 'local');
 
         $signedXml = $this->document->xml_content;
@@ -85,9 +90,22 @@ class SendDocumentToSunatJob implements ShouldQueue
                     SendWebhookJob::dispatch($this->document, 'document.rejected')->onQueue('webhooks');
                 }
             } else {
-                // SUNAT returned an error during connection / transport
-                $errorMessage = $result->getError()?->getMessage() ?? 'Error desconocido al comunicar con SUNAT.';
-                $this->handleSunatFailure($errorMessage);
+                // SUNAT returned a SOAP fault or transport error
+                $error = $result->getError();
+                $errorCode = trim((string) ($error?->getCode() ?? ''));
+                $errorMessage = $error?->getMessage() ?? 'Error desconocido al comunicar con SUNAT.';
+
+                if ($this->isDefinitiveRejection($errorCode)) {
+                    $this->document->update([
+                        'status' => 'rejected',
+                        'sunat_code' => $errorCode ?: 'UNKNOWN',
+                        'sunat_description' => $errorMessage,
+                    ]);
+
+                    SendWebhookJob::dispatch($this->document, 'document.rejected')->onQueue('webhooks');
+                } else {
+                    $this->handleSunatFailure($errorMessage, $errorCode ?: null);
+                }
             }
         } catch (Throwable $e) {
             Log::warning("Exception contacting SUNAT for document {$this->document->id}: {$e->getMessage()}");
@@ -95,10 +113,30 @@ class SendDocumentToSunatJob implements ShouldQueue
         }
     }
 
-    private function handleSunatFailure(string $errorMessage): void
+    /**
+     * SUNAT error ranges:
+     * - 2000–3999: Rechazo tributario definitivo (NO reintentar).
+     * - 1033: Comprobante registrado previamente con otros datos (NO reintentar).
+     * - 0100–1999 / HTTP / SOAP / red: Excepción temporal (SÍ reintentar).
+     */
+    private function isDefinitiveRejection(string $code): bool
+    {
+        if (!ctype_digit($code)) {
+            return false;
+        }
+
+        $num = (int) $code;
+
+        return ($num >= 2000 && $num <= 3999) || $num === 1033;
+    }
+
+    private function handleSunatFailure(string $errorMessage, ?string $errorCode = null): void
     {
         $this->document->retry_count += 1;
         $this->document->status = 'waiting_sunat';
+        if ($errorCode !== null) {
+            $this->document->sunat_code = $errorCode;
+        }
         $this->document->sunat_description = $errorMessage;
 
         // Exponential backoff retry delays (1m, 5m, 15m, 1h, 4h)

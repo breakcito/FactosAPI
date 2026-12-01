@@ -73,12 +73,14 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         // Document Annullment / Bajas SUNAT
         Route::post('/documents/void', [DocumentController::class, 'void'])->name('documents.voidGeneral');
         Route::post('/documents/{identifier}/void', [DocumentController::class, 'void'])->name('documents.void');
+        Route::post('/documents/{identifier}/resend', [DocumentController::class, 'resend'])->name('documents.resend');
 
         // Guías de Remisión Electrónica (GRE)
         Route::get('/despatches', [DespatchController::class, 'index'])->name('despatches.index');
         Route::post('/despatches', [DespatchController::class, 'store'])->name('despatches.store');
         Route::get('/despatches/{identifier}', [DespatchController::class, 'show'])->name('despatches.show');
         Route::post('/despatches/{identifier}/void', [DespatchController::class, 'void'])->name('despatches.void');
+        Route::post('/despatches/{identifier}/resend', [DespatchController::class, 'resend'])->name('despatches.resend');
 
         // Auxiliary Services (DNI, RUC, Exchange Rate)
         Route::prefix('services')->name('services.')->group(function (): void {

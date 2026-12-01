@@ -99,6 +99,7 @@ class StoreInvoiceRequest extends FormRequest
             'extra_fields' => ['nullable', 'array'],
             'observations' => ['nullable', 'string'],
             'pie_pagina' => ['nullable', 'array'],
+            'company_logo' => ['nullable', 'string'],
             'is_advance' => ['nullable', 'boolean'],
             'applied_advances' => ['nullable', 'array'],
             'applied_advances.*.advance_document_id' => ['nullable', 'string'],
